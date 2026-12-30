@@ -1,5 +1,6 @@
 #include "causal-vocoder.h"
 #include "token2wav-impl.h"
+#include "cuda-graph-utils.h"
 #include "ggml-cpu.h"
 #include "gguf.h"
 
@@ -421,7 +422,9 @@ static void enable_ranged_conv_transpose(ggml_backend_t backend) {
     using setter_t = void (*)(ggml_backend_t, bool);
     auto setter = reg ? (setter_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_set_conv_transpose_1d_ranged")
                       : nullptr;
-    if (setter && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU) {
+    const auto device_type = ggml_backend_dev_type(dev);
+    if (setter && (device_type == GGML_BACKEND_DEVICE_TYPE_GPU ||
+                   device_type == GGML_BACKEND_DEVICE_TYPE_IGPU)) {
         setter(backend, true);
     }
 }
@@ -449,14 +452,25 @@ bool CausalHiFTModel::load(const std::string & path, const std::string & device,
         int seen = 0;
         for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
             auto dev = ggml_backend_dev_get(i);
-            if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU && seen++ == index) {
+            const auto device_type = ggml_backend_dev_type(dev);
+            if ((device_type == GGML_BACKEND_DEVICE_TYPE_GPU || device_type == GGML_BACKEND_DEVICE_TYPE_IGPU) &&
+                seen++ == index) {
                 model->backend = ggml_backend_dev_init(dev, nullptr);
                 break;
             }
         }
     }
-    if (!model->backend || !omni_use_independent_metal_queue(model->backend) ||
-        !model->weights.hg_gguf_model_loader_load_from_file(path, model->backend)) {
+    if (!model->backend) {
+        std::fprintf(stderr, "CausalHiFT: no backend for device %s\n", device.c_str());
+        return false;
+    }
+    omni::enable_cuda_graph_variants(model->backend);
+    if (!omni_use_independent_metal_queue(model->backend)) {
+        std::fprintf(stderr, "CausalHiFT: backend requires a shared queue: %s\n", device.c_str());
+        return false;
+    }
+    if (!model->weights.hg_gguf_model_loader_load_from_file(path, model->backend)) {
+        std::fprintf(stderr, "CausalHiFT: failed to load weights from %s\n", path.c_str());
         return false;
     }
     enable_ranged_conv_transpose(model->backend);
@@ -494,11 +508,13 @@ bool CausalHiFTModel::load(const std::string & path, const std::string & device,
         }
         model->dsp_ctx = ggml_init({64 * 1024, nullptr, true});
         if (!model->dsp_ctx || !model->dsp.hg_stft16_params_init(model->dsp_ctx)) {
+            std::fprintf(stderr, "CausalHiFT: failed to initialize STFT parameters\n");
             return false;
         }
         model->harmonics = ggml_new_tensor_2d(model->dsp_ctx, GGML_TYPE_F32, 1, 9);
         model->dsp_buffer = ggml_backend_alloc_ctx_tensors(model->dsp_ctx, model->backend);
         if (!model->dsp_buffer) {
+            std::fprintf(stderr, "CausalHiFT: failed to allocate STFT constants\n");
             return false;
         }
         ggml_backend_buffer_set_usage(model->dsp_buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
@@ -507,6 +523,7 @@ bool CausalHiFTModel::load(const std::string & path, const std::string & device,
         ggml_backend_tensor_set(model->harmonics, harmonics, 0, sizeof(harmonics));
         model->load_decoder_history();
         if (!model->build(52, false)) {
+            std::fprintf(stderr, "CausalHiFT: failed to build the steady decoder graph\n");
             return false;
         }
     } catch (const std::exception & error) {

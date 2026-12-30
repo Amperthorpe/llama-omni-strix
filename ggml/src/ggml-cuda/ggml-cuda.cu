@@ -4575,22 +4575,24 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
         if (graph->is_enabled()) {
             const bool graph_compatible = ggml_cuda_graph_check_compability(cgraph);
             if (graph_compatible) {
+                const bool first_eager_call = graph->node_props.empty();
                 const bool properties_changed = ggml_cuda_graph_update_required(cuda_ctx, cgraph, graph_key);
-
                 if (!graph->warmup_complete) {
-                    // Warmup: need at least 2 calls with no property change on the 2nd call
-                    if (!properties_changed) {
+                    // Variant streams may change KV pointers and lengths on every call.
+                    // Capture on the second sight of a variant instead of waiting for
+                    // two identical consecutive graphs.
+                    if (!properties_changed || (variant_keys && !first_eager_call)) {
                         graph->warmup_complete = true;
                         GGML_LOG_DEBUG("%s: CUDA graph warmup complete\n", __func__);
                         use_cuda_graph = true;
                         cuda_graph_update_required = true;
                     }
-                    // else: properties changed or first call - execute directly (use_cuda_graph stays false)
+                    // Non-variant graphs retain the original two-stable-call warmup.
                 } else {
                     // Post-warmup: normal CUDA graph operation
-                    if (properties_changed && variant_keys && graph->instance != nullptr && graph->n_stable_launches >= 2) {
-                        // OMNI EXTENSION: a replayed variant changed only its shapes/pointers
-                        // (same structure, e.g. KV length): capture and update right away.
+                    if (properties_changed && variant_keys && graph->instance != nullptr) {
+                        // A replayed variant changed only its shapes/pointers (same
+                        // structure, e.g. KV length): capture and update right away.
                         use_cuda_graph = true;
                         cuda_graph_update_required = true;
                     } else if (properties_changed) {

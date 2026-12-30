@@ -331,6 +331,9 @@ target_compile_features(test-t2w-o5 PRIVATE cxx_std_17)
 add_executable(test-t2w-o5-session test/test_t2w_o5_session.cpp)
 target_link_libraries(test-t2w-o5-session PRIVATE omni ggml Threads::Threads)
 target_compile_features(test-t2w-o5-session PRIVATE cxx_std_17)
+if (GGML_HIP)
+    target_compile_definitions(test-t2w-o5-session PRIVATE OMNI_TEST_HIP=1)
+endif()
 
 if (LLAMA_BUILD_TESTS)
     add_executable(test-audition-cache test/test_audition_cache.cpp)
@@ -348,8 +351,13 @@ if (LLAMA_BUILD_TESTS)
 endif()
 
 # Keep this check independent of model fixtures so upstream sync detects a lost omni extension.
-if (LLAMA_BUILD_TESTS AND GGML_CUDA AND GGML_CUDA_GRAPHS)
-    add_test(NAME t2w-cuda-graph-control COMMAND test-t2w-o5 --cuda-graph-control CUDA0)
+if (LLAMA_BUILD_TESTS AND (GGML_CUDA OR GGML_HIP) AND (GGML_CUDA_GRAPHS OR GGML_HIP_GRAPHS))
+    if (GGML_HIP)
+        set(OMNI_T2W_GRAPH_DEVICE ROCm0)
+    else()
+        set(OMNI_T2W_GRAPH_DEVICE CUDA0)
+    endif()
+    add_test(NAME t2w-cuda-graph-control COMMAND test-t2w-o5 --cuda-graph-control ${OMNI_T2W_GRAPH_DEVICE})
     set_tests_properties(t2w-cuda-graph-control PROPERTIES SKIP_RETURN_CODE 77 LABELS "main;t2w")
 endif()
 
@@ -361,7 +369,7 @@ if (LLAMA_BUILD_TESTS AND OMNI_O5_TEST_DATA)
         ${OMNI_O5_TEST_DATA}/models/causal_hift.gguf ${OMNI_O5_TEST_DATA}/vocoder-fixture.gguf cpu 0)
     add_test(NAME t2w-o5-flow-cpu COMMAND test-t2w-o5 --flow
         ${OMNI_O5_TEST_DATA}/models ${OMNI_O5_TEST_DATA}/flow-fixture.gguf ${OMNI_O5_TEST_DATA}/prompt_cache.gguf cpu 0)
-    if (GGML_CUDA)
+    if (GGML_CUDA OR GGML_HIP)
         add_test(NAME t2w-config-cuda COMMAND test-t2w-o5 --config
             ${OMNI_O5_TEST_DATA}/models ${OMNI_O5_TEST_DATA}/flow-fixture.gguf ${OMNI_O5_TEST_DATA}/prompt_cache.gguf gpu:0)
         add_test(NAME t2w-o5-phase-long-cuda COMMAND test-t2w-o5 --phase-long

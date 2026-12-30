@@ -1,5 +1,6 @@
 #include "omni-impl.h"
 #include "audition.h"
+#include "cuda-graph-utils.h"
 
 #include "ggml.h"
 #include "ggml-cpp.h"
@@ -269,6 +270,7 @@ struct audition_ctx {
             }
             if (!backend) {
                 backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nullptr);
+                backend = backend ? backend : ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU, nullptr);
             }
         }
 
@@ -281,6 +283,10 @@ struct audition_ctx {
             LOG_INF("%s: CLIP using CPU backend\n", __func__);
         }
 
+        if (backend != backend_cpu) {
+            omni::enable_cuda_graph_variants(backend);
+        }
+
         backend_ptrs.push_back(backend_cpu);
         backend_buft.push_back(ggml_backend_get_default_buffer_type(backend_cpu));
 
@@ -290,6 +296,20 @@ struct audition_ctx {
     }
 
     ~audition_ctx() {
+        if (debug_graph && backend) {
+            auto * dev = ggml_backend_get_device(backend);
+            auto * reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+            using Reader = void (*)(ggml_backend_t, uint64_t *, uint64_t *);
+            auto reader = reg ? reinterpret_cast<Reader>(ggml_backend_reg_get_proc_address(
+                                    reg, "ggml_backend_cuda_get_graph_stats"))
+                              : nullptr;
+            if (reader) {
+                uint64_t captures = 0, replays = 0;
+                reader(backend, &captures, &replays);
+                std::fprintf(stderr, "APM graph captures=%llu replays=%llu\n",
+                             (unsigned long long) captures, (unsigned long long) replays);
+            }
+        }
         audition_whisper_free_kv_cache(this);
         ggml_backend_free(backend);
         if (backend != backend_cpu) {

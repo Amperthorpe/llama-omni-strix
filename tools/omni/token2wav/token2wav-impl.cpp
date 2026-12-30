@@ -1,6 +1,7 @@
 
 
 #include "token2wav-impl.h"
+#include "cuda-graph-utils.h"
 #include "../duplex-phase.h"
 #include "token2wav-profile.h"
 
@@ -135,6 +136,7 @@ static void omni_set_cuda_batched_add(ggml_backend_t backend, bool allow) {
     if (setter) {
         setter(backend, allow);
     }
+    omni::enable_cuda_graph_variants(backend);
 }
 static inline void omni_try_enable_cuda_batched_add(ggml_backend_t backend) {
     omni_set_cuda_batched_add(backend, /*allow=*/true);
